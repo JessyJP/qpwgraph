@@ -1998,6 +1998,7 @@ void qpwgraph_canvas::arrangeNodes (void)
 
 	foreach (qpwgraph_node *n, newPositions.keys()) {
 		n->setPos(newPositions.value(n));
+		saveNode(n);
 	}
 
 	if (isRepelOverlappingNodes()) {
