@@ -23,7 +23,7 @@
 
 #include "qpwgraph_connect.h"
 #include "qpwgraph_patchbay.h"
-#include "qpwgraph_toposort.h"
+#include "qpwgraph_layout.h"
 
 #include <QGraphicsScene>
 #include <QRegularExpression>
@@ -1975,7 +1975,7 @@ void qpwgraph_canvas::repelOverlappingNodesAll (
 }
 
 
-// Node rearrangement by topological sort.
+// Node rearrangement, layered (left to right).
 //
 void qpwgraph_canvas::arrangeNodes (void)
 {
@@ -1991,8 +1991,8 @@ void qpwgraph_canvas::arrangeNodes (void)
 	if (nodes.size() < 2)
 		return;
 
-	qpwgraph_toposort topo(nodes);
-	auto newPositions = topo.arrange(QGraphicsView::viewport()->rect());
+	qpwgraph_layout layout(nodes);
+	const QHash<qpwgraph_node *, QPointF>& newPositions = layout.arrange();
 
 	qpwgraph_move_command *mc = new qpwgraph_move_command(this, newPositions);
 
