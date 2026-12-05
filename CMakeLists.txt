@@ -80,6 +80,8 @@ if (CONFIG_SYSTEM_TRAY)
 endif ()
 
 
+include(CTest)
+
 add_subdirectory (src)
 
 

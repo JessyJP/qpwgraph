@@ -69,22 +69,36 @@ set (RESOURCES
   qpwgraph.qrc
 )
 
-add_executable (${PROJECT_NAME}
+add_library (qpwgraph_core OBJECT
   ${HEADERS}
   ${SOURCES}
   ${FORMS}
   ${RESOURCES}
 )
 
+# Share the GUI implementation between the application and the canvas tests.
+# This also keeps the tests on the exact same compiled code as the application.
+if (CMAKE_CONFIGURATION_TYPES)
+  set (QPWGRAPH_AUTOGEN_INCLUDE "${CMAKE_CURRENT_BINARY_DIR}/qpwgraph_core_autogen/include_$<CONFIG>")
+else ()
+  set (QPWGRAPH_AUTOGEN_INCLUDE "${CMAKE_CURRENT_BINARY_DIR}/qpwgraph_core_autogen/include")
+endif ()
+target_include_directories (qpwgraph_core PUBLIC
+  ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR} ${QPWGRAPH_AUTOGEN_INCLUDE})
+target_compile_features (qpwgraph_core PUBLIC cxx_std_20)
+
+add_executable (${PROJECT_NAME} qpwgraph_entry.cpp)
+target_link_libraries (${PROJECT_NAME} PRIVATE qpwgraph_core)
+
 # Add some debugger flags.
 if (CONFIG_DEBUG AND UNIX AND NOT APPLE)
   set (CONFIG_DEBUG_OPTIONS -g -fsanitize=address -fno-omit-frame-pointer)
-  target_compile_options (${PROJECT_NAME} PRIVATE ${CONFIG_DEBUG_OPTIONS})
-  target_link_options (${PROJECT_NAME} PRIVATE ${CONFIG_DEBUG_OPTIONS})
+  target_compile_options (qpwgraph_core PUBLIC ${CONFIG_DEBUG_OPTIONS})
+  target_link_options (qpwgraph_core INTERFACE ${CONFIG_DEBUG_OPTIONS})
 endif ()
 
-set_target_properties (${PROJECT_NAME} PROPERTIES C_STANDARD 99)
-set_target_properties (${PROJECT_NAME} PROPERTIES
+set_target_properties (qpwgraph_core PROPERTIES C_STANDARD 99)
+set_target_properties (qpwgraph_core PROPERTIES
   CXX_STANDARD 20
   CXX_STANDARD_REQUIRED TRUE
 )
@@ -92,7 +106,7 @@ set_target_properties (${PROJECT_NAME} PROPERTIES
 include(FindPkgConfig)
 pkg_check_modules (PIPEWIRE REQUIRED IMPORTED_TARGET libpipewire-0.3)
 if (PIPEWIRE_FOUND)
-  target_link_libraries (${PROJECT_NAME} PRIVATE PkgConfig::PIPEWIRE)
+  target_link_libraries (qpwgraph_core PUBLIC PkgConfig::PIPEWIRE)
 else ()
   message (WARNING "*** PipeWire library not found.")
 endif ()
@@ -100,16 +114,16 @@ endif ()
 if (CONFIG_ALSA_MIDI)
   pkg_check_modules (ALSA REQUIRED IMPORTED_TARGET alsa)
   if (ALSA_FOUND)
-    target_link_libraries (${PROJECT_NAME} PRIVATE PkgConfig::ALSA)
+    target_link_libraries (qpwgraph_core PUBLIC PkgConfig::ALSA)
   endif ()
 endif ()
 
-target_link_libraries (${PROJECT_NAME} PRIVATE Qt${QT_VERSION_MAJOR}::Widgets)
-target_link_libraries (${PROJECT_NAME} PRIVATE Qt${QT_VERSION_MAJOR}::Xml)
-target_link_libraries (${PROJECT_NAME} PRIVATE Qt${QT_VERSION_MAJOR}::Svg)
+target_link_libraries (qpwgraph_core PUBLIC Qt${QT_VERSION_MAJOR}::Widgets)
+target_link_libraries (qpwgraph_core PUBLIC Qt${QT_VERSION_MAJOR}::Xml)
+target_link_libraries (qpwgraph_core PUBLIC Qt${QT_VERSION_MAJOR}::Svg)
 
 if (CONFIG_SYSTEM_TRAY)
-  target_link_libraries (${PROJECT_NAME} PRIVATE Qt${QT_VERSION_MAJOR}::Network)
+  target_link_libraries (qpwgraph_core PUBLIC Qt${QT_VERSION_MAJOR}::Network)
 endif ()
 
 install (TARGETS ${PROJECT_NAME} RUNTIME
