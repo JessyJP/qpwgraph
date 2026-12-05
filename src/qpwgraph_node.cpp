@@ -212,15 +212,10 @@ void qpwgraph_node::setNodeTitle ( const QString& title )
 {
 	const QString& name_label = nodeNameLabel();
 	const QFont& font = m_text->font();
-	m_text->setFont(QFont(font.family(), font.pointSize(), QFont::Bold));
+	m_text->setFont(QFont(font.family(), qMax(11, font.pointSize()), QFont::DemiBold));
 	m_title = (title.isEmpty() ? name_label : title);
 
-	static const int MAX_TITLE_LENGTH = 29;
-	static const QString ellipsis(3, '.');
-
 	QString text = m_title.simplified();
-	if (text.length() >= MAX_TITLE_LENGTH  + ellipsis.length())
-		text = text.left(MAX_TITLE_LENGTH).trimmed() + ellipsis;
 
 	m_text->setPlainText(text);
 
@@ -402,7 +397,7 @@ void qpwgraph_node::updatePath (void)
 			if (wi < w) wi = w;
 		}
 	}
-	width = 4 * ((wi + wo) / 4);
+	width = 4 * ((wi + wo + 28) / 4);
 
 	std::sort(m_ports.begin(), m_ports.end(), qpwgraph_port::Compare());
 

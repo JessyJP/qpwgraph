@@ -54,6 +54,9 @@ qpwgraph_port::qpwgraph_port ( qpwgraph_node *node, uint id,
 	setBackground(pal.button().color());
 
 	m_text = new QGraphicsTextItem(this);
+	QFont font = m_text->font();
+	font.setPointSize(qMax(11, font.pointSize()));
+	m_text->setFont(font);
 
 	QGraphicsPathItem::setFlag(QGraphicsItem::ItemIsSelectable);
 	QGraphicsPathItem::setFlag(QGraphicsItem::ItemSendsScenePositionChanges);
@@ -173,19 +176,9 @@ void qpwgraph_port::setPortTitle ( const QString& title )
 
 	m_title = (title.isEmpty() ? name_label : title);
 
-	static const int MAX_TITLE_LENGTH = 29;
-	static const QString ellipsis(3, '.');
-
 	QString text = m_title.simplified();
-	if (m_node)
-		text.remove(QRegularExpression('^' + m_node->nodePrefix() + ':'));
-	if (text.length() >= MAX_TITLE_LENGTH) {
-		const int nlength = text.indexOf(':');
-		if (nlength >= 0)
-			text.remove(0, nlength + 1);
-	}
-	if (text.length() >= MAX_TITLE_LENGTH + ellipsis.length())
-		text = ellipsis + text.right(MAX_TITLE_LENGTH).trimmed();
+	if (m_node && !m_node->nodePrefix().isEmpty())
+		text.remove(QRegularExpression('^' + QRegularExpression::escape(m_node->nodePrefix()) + ':'));
 
 	m_text->setPlainText(text);
 
