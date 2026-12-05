@@ -1,8 +1,9 @@
 #!/usr/bin/make -f
 %:
-	dh $@
+	dh $@ --buildsystem=cmake --builddirectory=build-package
 
 override_dh_auto_configure:
-	# Add here commands to configure the package.
-	cmake -DCMAKE_INSTALL_PREFIX=/usr -DCONFIG_ALSA_MIDI=ON .
-	# --- end custom part for configure
+	dh_auto_configure -- -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release -DCONFIG_QT6=ON -DCONFIG_ALSA_MIDI=ON -DBUILD_TESTING=ON
+
+override_dh_auto_test:
+	QT_QPA_PLATFORM=offscreen dh_auto_test
