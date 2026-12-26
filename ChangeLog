@@ -3,6 +3,22 @@ qpwgraph - A PipeWire Graph Qt GUI Interface
 
 ChangeLog
 
+1.1.1  2026-12-26  Local organized-layout development release.
+
+- Arrange button with a choice of layouts: Chains (new, default), Stages
+  (new), Signal flow (Sugiyama) and Compact (topological sort). Chains puts
+  sources left, destinations right and each processing chain in its own
+  coloured island. Stages has a band for each media type, split into
+  sources, processing and destinations; it replaces the Organized Mode.
+  Both aim for few crossings and level wires.
+- New nodes go to a free spot in the matching island.
+- Shift + click selects a range of ports. Ctrl or Shift + drag links all the
+  selected ports at once, in order.
+- Undoing a node move goes back to its exact position.
+- Complete, larger port labels.
+- Improve toolbar grouping and add layout and canvas regression coverage.
+
+
 1.1.0  2026-12-10  A Late Autumn'26 Release.
 
 - Edit/Find... search field is now color-coded on whether any
