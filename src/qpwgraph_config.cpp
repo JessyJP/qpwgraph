@@ -630,8 +630,21 @@ bool qpwgraph_config::restoreState ( QMainWindow *widget )
 	m_sortorder = m_settings->value(ViewSortOrderKey, 0).toInt();
 	m_repelnodes = m_settings->value(ViewRepelOverlappingNodesKey, false).toBool();
 	m_cthrunodes = m_settings->value(ViewConnectThroughNodesKey, false).toBool();
-	m_arrangealgo = m_settings->value(ViewArrangeAlgorithmKey, 0).toInt();
+	m_arrangealgo = m_settings->value(ViewArrangeAlgorithmKey, 2).toInt();
+	if (m_arrangealgo < 0 || m_arrangealgo > 3)
+		m_arrangealgo = 2;
 	m_settings->endGroup();
+
+	// Former Organized Mode turns into its successor, the stages layout, once...
+	if (m_settings->contains("GraphCanvas/OrganizedMode")) {
+		m_arrangealgo = 3;
+		m_settings->beginGroup(GraphViewGroup);
+		m_settings->setValue(ViewArrangeAlgorithmKey, m_arrangealgo);
+		m_settings->endGroup();
+		m_settings->remove("GraphCanvas/OrganizedMode");
+		m_settings->remove("LayoutAreas");
+		m_settings->remove("LayoutKeys");
+	}
 
 	m_settings->beginGroup(GraphGeometryGroup);
 #ifdef LEGACY_MAIN_FORM

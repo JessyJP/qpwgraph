@@ -25,6 +25,11 @@
 #include "qpwgraph_patchbay.h"
 #include "qpwgraph_toposort.h"
 #include "qpwgraph_layout.h"
+#include "qpwgraph_pipewire.h"
+#include "qpwgraph_alsamidi.h"
+#include <QPainter>
+#include <QApplication>
+#include <QTimer>
 
 #include <QGraphicsScene>
 #include <QRegularExpression>
@@ -47,6 +52,7 @@
 
 
 #include <cmath>
+#include <algorithm>
 
 
 // Local constants.
@@ -55,6 +61,7 @@ static const char *CanvasRectKey    = "/CanvasRect";
 static const char *CanvasZoomKey    = "/CanvasZoom";
 
 static const char *NodePosGroup     = "/GraphNodePos";
+static const char *IslandsGroup     = "GraphIslands";
 
 static const char *ColorsGroup      = "/GraphColors";
 
@@ -74,7 +81,7 @@ qpwgraph_canvas::qpwgraph_canvas ( QWidget *parent )
 		m_patchbay(nullptr), m_patchbay_edit(false),
 		m_patchbay_autopin(true), m_patchbay_autodisconnect(false),
 		m_selected_nodes(0), m_repel_overlapping_nodes(false),
-		m_arrange_algorithm(ArrangeToposort),
+		m_arrange_algorithm(ArrangeChains),
 		m_rename_item(nullptr), m_rename_editor(nullptr), m_renamed(0),
 		m_search_editor(nullptr), m_filter_enabled(false),
 		m_merger_enabled(false)
@@ -125,6 +132,22 @@ qpwgraph_canvas::qpwgraph_canvas ( QWidget *parent )
 	QObject::connect(m_search_editor,
 		SIGNAL(editingFinished()),
 		SLOT(searchEditingFinished()));
+
+	m_islands_timer = new QTimer(this);
+	m_islands_timer->setSingleShot(true);
+	QObject::connect(m_islands_timer, &QTimer::timeout,
+		this, &qpwgraph_canvas::updateIslands);
+	QObject::connect(m_scene, &QGraphicsScene::changed,
+		this, [this](const QList<QRectF>&) {
+			if (!m_islands.isEmpty() && !m_islands_timer->isActive())
+				m_islands_timer->start(20);
+		});
+
+	m_new_nodes_timer = new QTimer(this);
+	m_new_nodes_timer->setSingleShot(true);
+	m_new_nodes_timer->setInterval(500);
+	QObject::connect(m_new_nodes_timer, &QTimer::timeout,
+		this, &qpwgraph_canvas::placeNewNodes);
 }
 
 
@@ -316,10 +339,16 @@ void qpwgraph_canvas::addItem ( qpwgraph_item *item )
 		if (node) {
 			m_nodes.append(node);
 			addNodeKeys(node);
-			if (restoreNode(node))
+			if (restoreNode(node)) {
 				emit updated(node);
-			else
+			}
+			else {
+				if (m_first_run || !m_islands.isEmpty()) {
+					m_new_nodes.append(node);
+					m_new_nodes_timer->start();
+				}
 				emit added(node);
+			}
 		}
 	}
 	else
@@ -343,6 +372,7 @@ void qpwgraph_canvas::removeItem ( qpwgraph_item *item )
 {
 	if (item->type() == qpwgraph_node::Type) {
 		qpwgraph_node *node = static_cast<qpwgraph_node *> (item);
+		m_new_nodes.removeAll(node);
 		if (node && saveNode(node)) {
 			emit removed(node);
 			node->removePorts();
@@ -557,6 +587,7 @@ void qpwgraph_canvas::clearNodes ( uint node_type )
 	foreach (qpwgraph_node *node, nodes) {
 		removeNodeKeys(node);
 		m_nodes.removeAll(node);
+		m_new_nodes.removeAll(node);
 	}
 
 	qDeleteAll(nodes);
@@ -786,6 +817,9 @@ void qpwgraph_canvas::mouseMoveEvent ( QMouseEvent *event )
 					}
 					// Original node position (for move command)...
 					m_pos1 = snapPos(m_pos);
+					m_drag_origins.clear();
+					foreach (qpwgraph_node *node, m_nodes)
+						m_drag_origins.insert(node, node->pos());
 				}
 				else m_item = nullptr;
 			}
@@ -992,8 +1026,17 @@ void qpwgraph_canvas::mouseReleaseEvent ( QMouseEvent *event )
 						nodes.append(node);
 				}
 			}
-			m_commands->push(
-				new qpwgraph_move_command(this, nodes, m_pos1, m_pos));
+			foreach (qpwgraph_node *node, nodes)
+				m_new_nodes.removeAll(node);
+			qpwgraph_move_command *command
+				= new qpwgraph_move_command(this, nodes, m_pos1, m_pos);
+			// Moves snap to a grid, but undo goes back to the exact position.
+			foreach (qpwgraph_node *node, nodes) {
+				if (m_drag_origins.contains(node))
+					command->setOrigin(node, m_drag_origins.value(node));
+			}
+			m_drag_origins.clear();
+			pushMove(command->text(), command, dropNodes(nodes));
 			++nchanged;
 		}
 		// Close rubber-band lasso...
@@ -1351,7 +1394,7 @@ void qpwgraph_canvas::zoomOut (void)
 
 void qpwgraph_canvas::zoomFit (void)
 {
-	zoomFitRange(m_scene->itemsBoundingRect());
+	zoomFitRange(graphBounds().adjusted(-24, -24, 24, 24));
 }
 
 
@@ -1367,7 +1410,7 @@ void qpwgraph_canvas::centerView (bool showSelected)
 {
 	m_scene->setSceneRect(boundingRect(true));
 
-	QGraphicsView::centerOn(m_scene->itemsBoundingRect().center());
+	QGraphicsView::centerOn(graphBounds().center());
 
 	if (showSelected) {
 		foreach (QGraphicsItem *item, m_scene->selectedItems()) {
@@ -1572,6 +1615,29 @@ bool qpwgraph_canvas::restoreState (void)
 	if (rect.isValid())
 		m_rect1 = rect; // QGraphicsView::setSceneRect(rect);
 
+	QList<Island> islands;
+	const int count = m_settings->beginReadArray(IslandsGroup);
+	for (int i = 0; i < count; ++i) {
+		m_settings->setArrayIndex(i);
+		Island island;
+		island.kind = qpwgraph_area_layout::Kind(
+			qBound(0, m_settings->value("Kind").toInt(), 4));
+		island.title = m_settings->value("Title").toString();
+		island.color = QColor(m_settings->value("Color").toString());
+		island.members = m_settings->value("Members").toStringList();
+		island.band = m_settings->value("Band", -1).toInt();
+		island.idle = m_settings->value("Idle", false).toBool();
+		if (!island.members.isEmpty())
+			islands.append(island);
+	}
+	m_settings->endArray();
+	setIslands(islands);
+
+	// Nothing has ever been placed before?...
+	m_settings->beginGroup(NodePosGroup);
+	m_first_run = m_nodes.isEmpty() && m_settings->childKeys().isEmpty();
+	m_settings->endGroup();
+
 	setZoom(zoom);
 
 	return true;
@@ -1627,6 +1693,20 @@ bool qpwgraph_canvas::saveState (void) const
 	m_settings->setValue(CanvasZoomKey, zoom());
 	m_settings->setValue(CanvasRectKey, m_rect1);
 	m_settings->endGroup();
+
+	m_settings->remove(IslandsGroup);
+	m_settings->beginWriteArray(IslandsGroup, m_islands.size());
+	for (int i = 0; i < m_islands.size(); ++i) {
+		const Island& island = m_islands.at(i);
+		m_settings->setArrayIndex(i);
+		m_settings->setValue("Kind", int(island.kind));
+		m_settings->setValue("Title", island.title);
+		m_settings->setValue("Color", island.color.name());
+		m_settings->setValue("Members", island.members);
+		m_settings->setValue("Band", island.band);
+		m_settings->setValue("Idle", island.idle);
+	}
+	m_settings->endArray();
 
 	m_settings->beginGroup(ColorsGroup);
 	QStringListIterator key(m_settings->childKeys());
@@ -2000,7 +2080,12 @@ void qpwgraph_canvas::repelOverlappingNodesAll (
 // Node arrangement algorithm...
 void qpwgraph_canvas::setArrangeAlgorithm ( ArrangeAlgorithm algorithm )
 {
+	if (m_arrange_algorithm == algorithm)
+		return;
+
 	m_arrange_algorithm = algorithm;
+
+	emit arrangeAlgorithmChanged(int(algorithm));
 }
 
 
@@ -2010,53 +2095,604 @@ qpwgraph_canvas::ArrangeAlgorithm qpwgraph_canvas::arrangeAlgorithm (void) const
 }
 
 
-// Node rearrangement, by topological sort or Sugiyama layout.
-//
+// Background panels are painted rather than selectable scene items, so they
+// never intercept patching, dragging, or rectangular selection.
+void qpwgraph_canvas::drawBackground ( QPainter *painter, const QRectF& rect )
+{
+	QGraphicsView::drawBackground(painter, rect);
+
+	if (m_islands.isEmpty())
+		return;
+
+	painter->save();
+	QFont font = QApplication::font();
+	font.setPointSize(qMax(11, font.pointSize()));
+	font.setWeight(QFont::DemiBold);
+	painter->setFont(font);
+	const bool dark = palette().color(QPalette::Window).lightness() < 128;
+	for (const Island& island : m_islands) {
+		if (island.rect.isNull() || !island.rect.intersects(rect))
+			continue;
+		QColor fill = island.color;
+		fill.setAlpha(22);
+		QColor border = island.color;
+		border.setAlpha(100);
+		painter->setBrush(fill);
+		painter->setPen(QPen(border, 1));
+		painter->drawRoundedRect(island.rect, 12, 12);
+		painter->setPen(dark ? island.color : island.color.darker(180));
+		const QRectF heading = island.rect.adjusted(20, 12, -20, 0);
+		painter->drawText(heading, Qt::AlignLeft | Qt::AlignTop,
+			painter->fontMetrics().elidedText(
+				island.title, Qt::ElideRight, int(heading.width())));
+	}
+	painter->restore();
+}
+
+
+QRectF qpwgraph_canvas::graphBounds (void) const
+{
+	QRectF bounds = m_scene->itemsBoundingRect();
+	for (const Island& island : m_islands)
+		bounds |= island.rect;
+	return bounds;
+}
+
+
+// Complete node extents, including the ports sticking out: relative to the
+// node position, as anything else would pick up rounding errors on the way...
+static QRectF nodeRect ( qpwgraph_node *node )
+{
+	return node->boundingRect().united(node->childrenBoundingRect());
+}
+
+
+QRectF qpwgraph_canvas::nodeBounds ( qpwgraph_node *node ) const
+{
+	return nodeRect(node).translated(node->pos());
+}
+
+
+// Stable and unique names for all current nodes.
+QMap<QString, qpwgraph_node *> qpwgraph_canvas::layoutKeys (void) const
+{
+	QList<qpwgraph_node *> nodes = m_nodes;
+	std::stable_sort(nodes.begin(), nodes.end(),
+		[](qpwgraph_node *node1, qpwgraph_node *node2)
+			{ return node1->nodeId() < node2->nodeId(); });
+
+	QMap<QString, qpwgraph_node *> keys;
+	for (qpwgraph_node *node : nodes) {
+		const QString base = nodeKey(node, nodeNum(node))
+			+ ':' + QString::number(node->nodeType());
+		QString key = base;
+		for (int n = 2; keys.contains(key); ++n)
+			key = base + '#' + QString::number(n);
+		keys.insert(key, node);
+	}
+	return keys;
+}
+
+
+// Lay out some nodes in chains or stages. Positions are those of the complete bounds.
+qpwgraph_area_layout::Result qpwgraph_canvas::islandLayout (
+	const QMap<QString, qpwgraph_node *>& keys ) const
+{
+	QHash<qpwgraph_node *, QString> names;
+	for (auto it = keys.begin(); it != keys.end(); ++it)
+		names.insert(it.value(), it.key());
+
+	auto height = [](qpwgraph_port *port) {
+		return port->pos().y() + 0.5 * port->itemRect().height()
+			- nodeRect(port->portNode()).top();
+	};
+
+	QList<qpwgraph_area_layout::Node> nodes;
+	QList<qpwgraph_area_layout::Link> links;
+	for (auto it = keys.begin(); it != keys.end(); ++it) {
+		qpwgraph_node *node = it.value();
+		qpwgraph_area_layout::Node item;
+		item.key = it.key();
+		item.title = node->nodeTitle();
+		item.size = nodeRect(node).size();
+		item.media = nodeMedia(node);
+		for (qpwgraph_port *port : node->ports()) {
+			item.input  |= port->isInput();
+			item.output |= port->isOutput();
+			if (!port->isOutput())
+				continue;
+			for (qpwgraph_connect *connect : port->connects()) {
+				// Connections drawn by hand may start from either end...
+				qpwgraph_port *port2 = connect->port2();
+				if (port2 == port)
+					port2 = connect->port1();
+				if (port2 == nullptr || !port2->isInput())
+					continue;
+				qpwgraph_node *node2 = port2->portNode();
+				if (node2 == nullptr || !names.contains(node2))
+					continue;
+				links.append({it.key(), names.value(node2),
+					height(port), height(port2)});
+			}
+		}
+		nodes.append(item);
+	}
+
+	return qpwgraph_area_layout::arrange(nodes, links,
+		m_arrange_algorithm == ArrangeStages
+			? qpwgraph_area_layout::Style::Stages
+			: qpwgraph_area_layout::Style::Chains);
+}
+
+
+uint qpwgraph_canvas::nodeMedia ( qpwgraph_node *node ) const
+{
+	uint media = 0;
+	for (qpwgraph_port *port : node->ports()) {
+		const uint type = port->portType();
+		if (type == qpwgraph_pipewire::audioPortType())
+			media |= qpwgraph_area_layout::Audio;
+		else
+		if (type == qpwgraph_pipewire::midiPortType()
+			|| type == qpwgraph_pipewire::midi2PortType()
+		#ifdef CONFIG_ALSA_MIDI
+			|| type == qpwgraph_alsamidi::midiPortType()
+		#endif
+		)	media |= qpwgraph_area_layout::Midi;
+		else
+		if (type == qpwgraph_pipewire::videoPortType())
+			media |= qpwgraph_area_layout::Video;
+		else
+			media |= qpwgraph_area_layout::Other;
+	}
+	return (media ? media : uint(qpwgraph_area_layout::Other));
+}
+
+
+// Islands follow their members. Those whose nodes are all gone for now are
+// kept, but not shown, as the nodes return to their last position.
+void qpwgraph_canvas::fitIslands ( QList<Island>& islands ) const
+{
+	if (islands.isEmpty())
+		return;
+
+	const QMap<QString, qpwgraph_node *> keys = layoutKeys();
+	for (Island& island : islands) {
+		QRectF rect;
+		for (const QString& key : island.members) {
+			if (qpwgraph_node *node = keys.value(key, nullptr))
+				rect |= nodeBounds(node);
+		}
+		island.rect = (rect.isNull()
+			? QRectF() : qpwgraph_area_layout::areaRect(rect));
+	}
+}
+
+
+void qpwgraph_canvas::setIslands ( const QList<Island>& islands )
+{
+	m_islands = islands;
+	fitIslands(m_islands);
+
+	viewport()->update();
+}
+
+
+// Coalesced after any change of the scene; islands hold still while dragging.
+void qpwgraph_canvas::updateIslands (void)
+{
+	if (m_islands.isEmpty())
+		return;
+
+	if (isBusy()) {
+		m_islands_timer->start(100);
+		return;
+	}
+
+	QList<Island> islands = m_islands;
+	fitIslands(islands);
+	for (int i = 0; i < islands.size(); ++i) {
+		if (islands.at(i).rect != m_islands.at(i).rect) {
+			m_islands = islands;
+			viewport()->update();
+			break;
+		}
+	}
+}
+
+
+static void removeEmptyIslands ( QList<qpwgraph_canvas::Island>& islands )
+{
+	islands.erase(std::remove_if(islands.begin(), islands.end(),
+		[](const qpwgraph_canvas::Island& island)
+			{ return island.members.isEmpty(); }), islands.end());
+}
+
+
+// Work out the islands after some nodes have been moved by hand: still touching
+// their own, dropped onto another one, or taken out into the open.
+QList<qpwgraph_canvas::Island> qpwgraph_canvas::dropNodes (
+	const QList<qpwgraph_node *>& nodes ) const
+{
+	QList<Island> islands = m_islands;
+	if (islands.isEmpty())
+		return islands;
+
+	const QMap<QString, qpwgraph_node *> keys = layoutKeys();
+
+	// An island moved as a whole stays as it is.
+	QSet<int> moved;
+	for (int i = 0; i < islands.size(); ++i) {
+		int count = 0, present = 0;
+		for (const QString& key : islands.at(i).members) {
+			if (qpwgraph_node *node = keys.value(key, nullptr)) {
+				++present;
+				if (nodes.contains(node))
+					++count;
+			}
+		}
+		if (count > 0 && count == present)
+			moved.insert(i);
+	}
+
+	for (auto it = keys.begin(); it != keys.end(); ++it) {
+		if (!nodes.contains(it.value()))
+			continue;
+		const QRectF bounds = nodeBounds(it.value());
+		int home = -1, target = -1;
+		qreal most = 0.0;
+		for (int i = 0; i < m_islands.size(); ++i) {
+			if (m_islands.at(i).members.contains(it.key()))
+				home = i;
+			if (moved.contains(i))
+				continue;
+			const QRectF common = m_islands.at(i).rect.intersected(bounds);
+			const qreal area = common.width() * common.height();
+			if (area > most) {
+				most = area;
+				target = i;
+			}
+		}
+		if (home >= 0 && (m_islands.at(home).rect.intersects(bounds)
+			|| (moved.contains(home)
+				&& (target < 0 || m_islands.at(home).members.size() > 1))))
+			target = home;
+		if (target == home)
+			continue;
+		if (home >= 0)
+			islands[home].members.removeAll(it.key());
+		if (target >= 0)
+			islands[target].members.append(it.key());
+	}
+
+	removeEmptyIslands(islands);
+	fitIslands(islands);
+
+	return islands;
+}
+
+
+// Change the islands, as part of an undo step that also moves the nodes.
+class qpwgraph_islands_command : public QUndoCommand
+{
+public:
+
+	qpwgraph_islands_command ( qpwgraph_canvas *canvas,
+		const QList<qpwgraph_canvas::Island>& islands )
+		: m_canvas(canvas), m_before(canvas->islands()), m_after(islands) {}
+
+	void redo() override { m_canvas->setIslands(m_after); }
+	void undo() override { m_canvas->setIslands(m_before); }
+
+private:
+
+	qpwgraph_canvas *m_canvas;
+	QList<qpwgraph_canvas::Island> m_before, m_after;
+};
+
+
+void qpwgraph_canvas::pushMove ( const QString& text,
+	qpwgraph_move_command *command, const QList<Island>& islands )
+{
+	const bool same = std::equal(m_islands.begin(), m_islands.end(),
+		islands.begin(), islands.end(), [](const Island& a, const Island& b)
+			{ return a.kind == b.kind && a.title == b.title
+				&& a.color == b.color && a.members == b.members
+				&& a.band == b.band && a.idle == b.idle; });
+	if (same) {
+		command->setText(text);
+		m_commands->push(command);
+		return;
+	}
+
+	m_commands->beginMacro(text);
+	m_commands->push(command);
+	m_commands->push(new qpwgraph_islands_command(this, islands));
+	m_commands->endMacro();
+}
+
+
+// First place going down from a starting point that keeps clear of all else.
+QPointF qpwgraph_canvas::freeSpot ( const QRectF& rect,
+	const QList<QRectF>& obstacles ) const
+{
+	QRectF spot = rect;
+	for (bool moved = true; moved; ) {
+		moved = false;
+		for (const QRectF& obstacle : obstacles) {
+			if (spot.intersects(obstacle)) {
+				spot.moveTop(obstacle.bottom() + 1.0);
+				moved = true;
+			}
+		}
+	}
+	return spot.topLeft();
+}
+
+
+// Arrange the selected nodes, or the whole graph if there are none, once.
+// Everything stays where it is put afterwards.
 void qpwgraph_canvas::arrangeNodes (void)
 {
-	QList<qpwgraph_node *> nodes;
-	foreach (QGraphicsItem *item, m_scene->selectedItems()) {
-		if (item->type() == qpwgraph_node::Type) {
-			qpwgraph_node *node = static_cast<qpwgraph_node *> (item);
-			if (node)
-				nodes.append(node);
-		}
+	const QMap<QString, qpwgraph_node *> keys = layoutKeys();
+
+	QMap<QString, qpwgraph_node *> selected;
+	for (auto it = keys.begin(); it != keys.end(); ++it) {
+		if (it.value()->isSelected())
+			selected.insert(it.key(), it.value());
 	}
 
 	// Nothing selected: arrange the whole graph...
-	const bool all = nodes.isEmpty();
+	const bool all = selected.isEmpty();
 	if (all)
-		nodes = m_nodes;
-	if (nodes.size() < 2)
+		selected = keys;
+	if (selected.size() < 2)
 		return;
 
-	QHash<qpwgraph_node *, QPointF> newPositions;
+	// These no longer need a place...
+	const QList<qpwgraph_node *> nodes = selected.values();
+	for (qpwgraph_node *node : nodes)
+		m_new_nodes.removeAll(node);
+
+	QHash<qpwgraph_node *, QPointF> positions;
+	QList<Island> islands;
+	if (isIslandLayout()) {
+		const qpwgraph_area_layout::Result layout = islandLayout(selected);
+		QPointF offset;
+		if (!all) {
+			// Take them out of their former islands...
+			islands = m_islands;
+			for (Island& island : islands) {
+				for (auto it = selected.begin(); it != selected.end(); ++it)
+					island.members.removeAll(it.key());
+			}
+			removeEmptyIslands(islands);
+			fitIslands(islands);
+			// ...and stay in place if there's room, or go below what is there.
+			QRectF bounds, extents;
+			for (qpwgraph_node *node : nodes)
+				bounds |= nodeBounds(node);
+			for (const Island& island : layout.areas)
+				extents |= island.rect;
+			QPointF inner = extents.bottomRight();
+			for (const QPointF& pos : layout.positions)
+				inner = QPointF(qMin(inner.x(), pos.x()), qMin(inner.y(), pos.y()));
+			QList<QRectF> obstacles;
+			const QMarginsF margins(20, 20, 20, 20);
+			for (qpwgraph_node *node : m_nodes) {
+				if (!nodes.contains(node))
+					obstacles.append(nodeBounds(node).marginsAdded(margins));
+			}
+			for (const Island& island : islands) {
+				if (!island.rect.isNull())
+					obstacles.append(island.rect.marginsAdded(margins));
+			}
+			offset = freeSpot(QRectF(bounds.topLeft() - inner, extents.size()), obstacles);
+		}
+		for (auto it = selected.begin(); it != selected.end(); ++it) {
+			qpwgraph_node *node = it.value();
+			positions.insert(node, offset
+				+ layout.positions.value(it.key()) - nodeRect(node).topLeft());
+		}
+		islands += layout.areas;
+	}
+	else
 	if (m_arrange_algorithm == ArrangeSugiyama) {
 		qpwgraph_layout layout(nodes);
-		newPositions = layout.arrange();
+		positions = layout.arrange();
 	} else {
 		qpwgraph_toposort topo(nodes);
-		newPositions = topo.arrange(QGraphicsView::viewport()->rect());
+		positions = topo.arrange(QGraphicsView::viewport()->rect());
 	}
 
-	qpwgraph_move_command *mc = new qpwgraph_move_command(this, newPositions);
+	qpwgraph_move_command *command
+		= new qpwgraph_move_command(this, positions);
 
-	foreach (qpwgraph_node *n, newPositions.keys()) {
-		n->setPos(newPositions.value(n));
+	for (qpwgraph_node *node : nodes)
+		node->setPos(positions.value(node));
+
+	if (!isIslandLayout()) {
+		// A partial arrangement may land on top of the other nodes...
+		if (!all && isRepelOverlappingNodes()) {
+			for (qpwgraph_node *node : nodes)
+				repelOverlappingNodes(node, command);
+		}
+		if (!all)
+			islands = dropNodes(nodes);
 	}
 
-	// A partial arrangement may land on top of the other nodes...
-	if (!all && isRepelOverlappingNodes()) {
-		foreach (qpwgraph_node *node, nodes)
-			repelOverlappingNodes(node, mc);
-	}
-
-	m_commands->push(mc);
+	pushMove(tr("Arrange"), command, islands);
 
 	centerView(true);
 
 	// Repaint to avoid glitch trails
 	m_scene->update();
+}
+
+
+// Nodes without a saved position get their place once they have settled, as
+// ports and connections only show up after the node itself.
+void qpwgraph_canvas::placeNewNodes (void)
+{
+	if (m_new_nodes.isEmpty())
+		return;
+
+	if (isBusy() || m_gesture) {
+		m_new_nodes_timer->start();
+		return;
+	}
+
+	// Port-less ones are not worth waiting for forever...
+	const bool waiting = std::any_of(m_new_nodes.begin(), m_new_nodes.end(),
+		[](qpwgraph_node *node) { return node->ports().isEmpty(); });
+	if (waiting && ++m_new_nodes_retries < 10) {
+		m_new_nodes_timer->start();
+		return;
+	}
+	m_new_nodes_retries = 0;
+
+	const QMap<QString, qpwgraph_node *> keys = layoutKeys();
+
+	// Very first run: arrange everything, for a start.
+	if (m_first_run) {
+		m_first_run = false;
+		m_new_nodes.clear();
+		if (isIslandLayout()) {
+			const qpwgraph_area_layout::Result layout = islandLayout(keys);
+			for (auto it = keys.begin(); it != keys.end(); ++it) {
+				qpwgraph_node *node = it.value();
+				node->setPos(layout.positions.value(it.key())
+					- nodeRect(node).topLeft());
+				saveNode(node);
+			}
+			setIslands(layout.areas);
+			m_scene->setSceneRect(boundingRect(true));
+			zoomFit();
+		}
+		return;
+	}
+
+	if (m_islands.isEmpty()) {
+		m_new_nodes.clear();
+		return;
+	}
+
+	for (auto it = keys.begin(); it != keys.end(); ++it) {
+		if (m_new_nodes.contains(it.value()))
+			placeNewNode(it.key(), it.value(), keys);
+	}
+	m_new_nodes.clear();
+
+	m_scene->setSceneRect(boundingRect(true));
+	emit changed();
+}
+
+
+void qpwgraph_canvas::placeNewNode ( const QString& key, qpwgraph_node *node,
+	const QMap<QString, qpwgraph_node *>& keys )
+{
+	// What would it be on its own?
+	bool input = false, output = false;
+	QSet<qpwgraph_node *> neighbours;
+	for (qpwgraph_port *port : node->ports()) {
+		input  |= port->isInput();
+		output |= port->isOutput();
+		for (qpwgraph_connect *connect : port->connects()) {
+			for (qpwgraph_port *other : { connect->port1(), connect->port2() }) {
+				if (other && other->portNode() != node)
+					neighbours.insert(other->portNode());
+			}
+		}
+	}
+	using namespace qpwgraph_area_layout;
+	const bool idle = neighbours.isEmpty();
+	const uint media = nodeMedia(node);
+	const bool stages = std::any_of(m_islands.begin(), m_islands.end(),
+		[](const Island& island) { return island.band >= 0; });
+	const Kind kind = (idle && !stages ? Kind::Idle
+		: input && output ? (stages ? Kind::Processing : Kind::Chain)
+		: input ? Kind::Destinations : Kind::Sources);
+	const int band = (stages ? mediaBand(media) : -1);
+	auto matches = [&](const Island& island) {
+		return island.kind == kind && island.band == band
+			&& island.idle == (stages && idle);
+	};
+
+	const QRectF bounds = nodeBounds(node);
+	const QMarginsF margins(14, 14, 14, 14);
+	QList<QRectF> others;
+	for (qpwgraph_node *node2 : m_nodes) {
+		if (node2 != node && !m_new_nodes.contains(node2))
+			others.append(nodeBounds(node2).marginsAdded(margins));
+	}
+
+	// A matching island, that can grow without running into another one...
+	int home = -1;
+	QPointF spot;
+	for (int i = 0; i < m_islands.size() && home < 0; ++i) {
+		const Island& island = m_islands.at(i);
+		if (!matches(island) || island.rect.isNull())
+			continue;
+		if (kind == Kind::Chain && std::none_of(
+			island.members.begin(), island.members.end(), [&](const QString& member)
+				{ return neighbours.contains(keys.value(member, nullptr)); }))
+			continue;
+		const QRectF inside = island.rect.marginsRemoved(areaMargins());
+		const QPointF pos = freeSpot(QRectF(inside.topLeft(), bounds.size()), others);
+		const QRectF grown = island.rect | areaRect(QRectF(pos, bounds.size()));
+		bool clear = true;
+		for (int j = 0; j < m_islands.size(); ++j) {
+			if (j != i && grown.intersects(m_islands.at(j).rect)
+				&& !island.rect.intersects(m_islands.at(j).rect))
+				clear = false;
+		}
+		for (auto it = keys.begin(); it != keys.end(); ++it) {
+			if (it.value() != node && !m_new_nodes.contains(it.value())
+				&& !island.members.contains(it.key())
+				&& grown.intersects(nodeBounds(it.value()))
+				&& !island.rect.intersects(nodeBounds(it.value())))
+				clear = false;
+		}
+		if (clear) {
+			home = i;
+			spot = pos;
+		}
+	}
+
+	// ...or one of its own, below everything in its column.
+	if (home < 0) {
+		QRectF column;
+		for (const Island& island : m_islands) {
+			if (column.isNull() || island.kind == kind)
+				column = island.rect;
+			if (island.kind == kind)
+				break;
+		}
+		QList<QRectF> obstacles = others;
+		for (const Island& island : m_islands) {
+			if (!island.rect.isNull())
+				obstacles.append(island.rect.marginsAdded(margins));
+		}
+		const QRectF panel = areaRect(QRectF(QPointF(), bounds.size()));
+		const QPointF corner = freeSpot(QRectF(column.topLeft(), panel.size()), obstacles);
+		spot = corner - panel.topLeft();
+		Island island;
+		island.kind = kind;
+		island.band = band;
+		island.idle = (stages && idle);
+		island.title = (kind == Kind::Chain
+			? node->nodeTitle() : areaTitle(kind, band, island.idle));
+		island.color = areaColor(kind, media, stages, island.idle);
+		home = m_islands.size();
+		m_islands.append(island);
+	}
+
+	node->setPos(spot - nodeRect(node).topLeft());
+	saveNode(node);
+	m_new_nodes.removeAll(node);
+
+	m_islands[home].members.append(key);
+	setIslands(m_islands);
 }
 
 
@@ -2112,7 +2748,7 @@ const QRectF& qpwgraph_canvas::boundingRect ( bool reset )
 		const QRect& rect = QGraphicsView::rect();
 		const qreal mx = 0.33 * rect.width();
 		const qreal my = 0.33 * rect.height();
-		m_rect1 = m_scene->itemsBoundingRect()
+		m_rect1 = graphBounds()
 			.marginsAdded(QMarginsF(mx, my, mx, my));
 	}
 

@@ -59,6 +59,44 @@
 
   Copyright (C) 2021-2026, rncbc aka Rui Nuno Capela. All rights reserved.
 
+
+## Local UI changes
+
+The primary toolbar separates connection, history, organization, and zoom actions
+with visible dividers. Buttons use larger icons and padding.
+
+- **Arrange** (`Ctrl+R`) tidies the whole graph, or just the selected nodes, once.
+  Afterwards nodes can be moved freely and stay where they are put. Each Arrange
+  is a single undo step.
+- Its dropdown, also under **View / Arrange Layout**, picks the layout and runs it:
+  - **Chains** (default): sources on the left, destinations on the right, and each
+    chain of processing nodes in its own coloured island, with as few crossings
+    and as many level wires as possible. Unconnected nodes go below, by type. The
+    same connections always give the same picture.
+  - **Stages**: a band for each media type (MIDI, audio + MIDI, audio, video,
+    other), split into sources, processing and destinations, with idle nodes right
+    below. Shows what each node is rather than what it is connected to.
+  - **Signal flow**: the Sugiyama layout.
+  - **Compact**: the topological sort.
+- Islands follow their nodes. A node dropped out in the open leaves its island, and
+  one dropped onto another island joins it.
+- While there are islands, new nodes go to a free spot in the matching one without
+  moving anything else. Connecting or disconnecting never moves nodes.
+- **Fit All** includes visible islands. **100%** restores actual-size text.
+- Node and port labels display their complete names, with a minimum 11-point font.
+
+The layout, islands, and node positions survive restarts. Arranging only changes
+visual placement; it does not create or remove routing links.
+
+The design is described in [docs/arrange-chains-spec.md](docs/arrange-chains-spec.md).
+
+Layout checks:
+
+```sh
+make test
+make test DIST=debug
+```
+
 ## Local development with Make
 
 The root Makefile wraps CMake, so Make and an IDE use the same source and build

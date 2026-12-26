@@ -235,12 +235,22 @@
          </property>
          <item>
           <property name="text">
-           <string>Topological sort</string>
+           <string>Compact (topological sort)</string>
           </property>
          </item>
          <item>
           <property name="text">
-           <string>Sugiyama layout</string>
+           <string>Signal flow (Sugiyama layout)</string>
+          </property>
+         </item>
+         <item>
+          <property name="text">
+           <string>Chains</string>
+          </property>
+         </item>
+         <item>
+          <property name="text">
+           <string>Stages</string>
           </property>
          </item>
         </widget>

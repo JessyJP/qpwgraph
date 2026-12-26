@@ -22,6 +22,7 @@ set (HEADERS
   qpwgraph_node.h
   qpwgraph_toposort.h
   qpwgraph_layout.h
+  qpwgraph_area_layout.h
   qpwgraph_item.h
   qpwgraph_sect.h
   qpwgraph_pipewire.h
@@ -46,6 +47,7 @@ set (SOURCES
   qpwgraph_node.cpp
   qpwgraph_toposort.cpp
   qpwgraph_layout.cpp
+  qpwgraph_area_layout.cpp
   qpwgraph_item.cpp
   qpwgraph_sect.cpp
   qpwgraph_pipewire.cpp
@@ -124,6 +126,18 @@ target_link_libraries (qpwgraph_core PUBLIC Qt${QT_VERSION_MAJOR}::Svg)
 
 if (CONFIG_SYSTEM_TRAY)
   target_link_libraries (qpwgraph_core PUBLIC Qt${QT_VERSION_MAJOR}::Network)
+endif ()
+
+if (BUILD_TESTING)
+  add_executable (qpwgraph_arrange_test ../tests/arrange_test.cpp)
+  target_link_libraries (qpwgraph_arrange_test PRIVATE qpwgraph_core)
+  # Independent parts, so that they can run in parallel.
+  foreach (part repeatable-chains repeatable-stages undo selection dragging
+      new-nodes-chains new-nodes-stages migration comparison)
+    add_test (NAME arrange_${part} COMMAND qpwgraph_arrange_test ${part})
+    set_tests_properties (arrange_${part} PROPERTIES
+      ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+  endforeach ()
 endif ()
 
 install (TARGETS ${PROJECT_NAME} RUNTIME

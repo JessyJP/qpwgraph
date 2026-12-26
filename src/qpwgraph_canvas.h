@@ -27,6 +27,9 @@
 #include "qpwgraph_command.h"
 
 #include <QHash>
+#include <QMap>
+#include <QSet>
+#include "qpwgraph_area_layout.h"
 
 
 // Forward decls.
@@ -35,6 +38,7 @@ class QGraphicsScene;
 class QRubberBand;
 class QUndoStack;
 class QSettings;
+class QTimer;
 
 class QGraphicsProxyWidget;
 class QLineEdit;
@@ -180,10 +184,26 @@ public:
 		qpwgraph_move_command *move_command = nullptr);
 
 	// Node arrangement algorithm...
-	enum ArrangeAlgorithm { ArrangeToposort = 0, ArrangeSugiyama = 1 };
+	enum ArrangeAlgorithm {
+		ArrangeToposort = 0, ArrangeSugiyama = 1,
+		ArrangeChains = 2, ArrangeStages = 3 };
 
 	void setArrangeAlgorithm(ArrangeAlgorithm algorithm);
 	ArrangeAlgorithm arrangeAlgorithm() const;
+
+	// Whether the current layout comes with islands.
+	bool isIslandLayout() const
+		{ return m_arrange_algorithm >= ArrangeChains; }
+
+	// Background panels around groups of nodes (chains and stages).
+	typedef qpwgraph_area_layout::Area Island;
+
+	void setIslands(const QList<Island>& islands);
+	const QList<Island>& islands() const { return m_islands; }
+
+	// Whether a node is still waiting to be placed.
+	bool isNewNode(qpwgraph_node *node) const
+		{ return m_new_nodes.contains(node); }
 
 	// Graph colors management.
 	void setPortTypeColor(uint port_type, const QColor& color);
@@ -239,6 +259,8 @@ signals:
 
 	void connected(qpwgraph_connect *connect);
 
+	void arrangeAlgorithmChanged(int algorithm);
+
 	// Generic change notification.
 	void changed();
 
@@ -276,6 +298,9 @@ public slots:
 
 protected slots:
 
+	void updateIslands();
+	void placeNewNodes();
+
 	// Rename item slots.
 	void renameTextChanged(const QString&);
 	void renameEditingFinished();
@@ -285,6 +310,23 @@ protected slots:
 	void searchEditingFinished();
 
 protected:
+
+	void drawBackground(QPainter *painter, const QRectF& rect) override;
+	QRectF graphBounds() const;
+
+	// Island layouts helpers.
+	QRectF nodeBounds(qpwgraph_node *node) const;
+	uint nodeMedia(qpwgraph_node *node) const;
+	QMap<QString, qpwgraph_node *> layoutKeys() const;
+	qpwgraph_area_layout::Result islandLayout(
+		const QMap<QString, qpwgraph_node *>& keys) const;
+	void fitIslands(QList<Island>& islands) const;
+	QList<Island> dropNodes(const QList<qpwgraph_node *>& nodes) const;
+	void pushMove(const QString& text,
+		qpwgraph_move_command *command, const QList<Island>& islands);
+	QPointF freeSpot(const QRectF& rect, const QList<QRectF>& obstacles) const;
+	void placeNewNode(const QString& key, qpwgraph_node *node,
+		const QMap<QString, qpwgraph_node *>& keys);
 
 	// Item finder (internal).
 	qpwgraph_item *itemAt(const QPointF& pos) const;
@@ -375,6 +417,15 @@ private:
 
 	ArrangeAlgorithm m_arrange_algorithm;
 
+	QList<Island> m_islands;
+	QTimer *m_islands_timer = nullptr;
+
+	// Nodes yet to be placed.
+	QList<qpwgraph_node *> m_new_nodes;
+	QTimer *m_new_nodes_timer = nullptr;
+	int     m_new_nodes_retries = 0;
+	bool    m_first_run = false;
+
 	// Graph port colors.
 	QHash<uint, QColor> m_port_colors;
 
@@ -385,6 +436,7 @@ private:
 
 	// Original node position (for move command).
 	QPointF m_pos1;
+	QHash<qpwgraph_node *, QPointF> m_drag_origins;
 
 	// Allowed auto-scroll margins/limits (for move command).
 	QRectF m_rect1;

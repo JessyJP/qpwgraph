@@ -143,11 +143,13 @@ qpwgraph_main::qpwgraph_main (
 
 	QAction *undo_action = commands->createUndoAction(this, tr("&Undo"));
 	undo_action->setIcon(QIcon(":/images/editUndo.png"));
+	undo_action->setIconText(tr("Undo"));
 	undo_action->setStatusTip(tr("Undo last edit action"));
 	undo_action->setShortcuts(QKeySequence::Undo);
 
 	QAction *redo_action = commands->createRedoAction(this, tr("&Redo"));
 	redo_action->setIcon(QIcon(":/images/editRedo.png"));
+	redo_action->setIconText(tr("Redo"));
 	redo_action->setStatusTip(tr("Redo last edit action"));
 	redo_action->setShortcuts(QKeySequence::Redo);
 
@@ -160,6 +162,83 @@ qpwgraph_main::qpwgraph_main (
 	m_ui.graphToolbar->insertAction(before, undo_action);
 	m_ui.graphToolbar->insertAction(before, redo_action);
 	m_ui.graphToolbar->insertSeparator(before);
+
+	// Keep the primary toolbar grouped: patching | history | layout | zoom.
+	auto *arrange_menu = new QMenu(tr("Arrange La&yout"), this);
+	auto *arrange_group = new QActionGroup(this);
+	const struct { int algorithm; QString text, tip; } layouts[] = {
+		{ qpwgraph_canvas::ArrangeChains, tr("&Chains"),
+			tr("Sources left, destinations right, and each processing chain in its own island") },
+		{ qpwgraph_canvas::ArrangeStages, tr("S&tages"),
+			tr("A band for each media type, split into sources, processing and destinations") },
+		{ qpwgraph_canvas::ArrangeSugiyama, tr("&Signal flow"),
+			tr("Layered layout following the connections (Sugiyama)") },
+		{ qpwgraph_canvas::ArrangeToposort, tr("Com&pact"),
+			tr("Columns that fit the window (topological sort)") } };
+	for (const auto& layout : layouts) {
+		const int algorithm = layout.algorithm;
+		QAction *action = arrange_menu->addAction(layout.text);
+		action->setCheckable(true);
+		action->setData(algorithm);
+		action->setStatusTip(layout.tip);
+		action->setChecked(algorithm == m_ui.graphCanvas->arrangeAlgorithm());
+		arrange_group->addAction(action);
+		connect(action, &QAction::triggered, this, [this, algorithm] {
+			m_config->setArrangeAlgorithm(algorithm);
+			m_ui.graphCanvas->setArrangeAlgorithm(
+				qpwgraph_canvas::ArrangeAlgorithm(algorithm));
+			if (m_ui.graphCanvas->canArrangeNodes())
+				m_ui.graphCanvas->arrangeNodes();
+		});
+	}
+	connect(m_ui.graphCanvas, &qpwgraph_canvas::arrangeAlgorithmChanged,
+		this, [arrange_group](int algorithm) {
+			for (QAction *action : arrange_group->actions())
+				action->setChecked(action->data().toInt() == algorithm);
+		});
+	const QList<QAction *> view_actions = m_ui.viewMenu->actions();
+	m_ui.viewMenu->insertMenu(view_actions.value(
+		view_actions.indexOf(m_ui.viewArrangeNodesAction) + 1), arrange_menu);
+	m_ui.graphToolbar->clear();
+	m_ui.graphToolbar->addAction(m_ui.graphConnectAction);
+	m_ui.graphToolbar->addAction(m_ui.graphDisconnectAction);
+	m_ui.graphToolbar->addSeparator();
+	m_ui.graphToolbar->addAction(undo_action);
+	m_ui.graphToolbar->addAction(redo_action);
+	m_ui.graphToolbar->addSeparator();
+	m_ui.graphToolbar->addAction(m_ui.viewArrangeNodesAction);
+	if (auto *button = qobject_cast<QToolButton *> (
+			m_ui.graphToolbar->widgetForAction(m_ui.viewArrangeNodesAction))) {
+		button->setObjectName("arrangeButton");
+		button->setMenu(arrange_menu);
+		button->setPopupMode(QToolButton::MenuButtonPopup);
+	}
+	m_ui.graphToolbar->addSeparator();
+	m_ui.graphToolbar->addAction(m_ui.viewZoomOutAction);
+	m_ui.graphToolbar->addAction(m_ui.viewZoomInAction);
+	m_ui.graphToolbar->addAction(m_ui.viewZoomFitAction);
+	m_ui.graphToolbar->addAction(m_ui.viewZoomResetAction);
+	m_ui.graphToolbar->setIconSize(QSize(22, 22));
+	m_ui.patchbayToolbar->setIconSize(QSize(22, 22));
+	const QString toolbarStyle = QStringLiteral(
+		"QToolBar { spacing: 4px; padding: 5px; }"
+		"QToolButton { padding: 6px 8px; border-radius: 5px; }"
+		"QToolButton#arrangeButton { background: rgba(85,155,200,35); border: 1px solid rgba(85,155,200,120); padding-right: 24px; }"
+		"QToolButton#arrangeButton:hover { background: rgba(85,155,200,65); }"
+		"QToolButton#arrangeButton::menu-button { width: 18px; border: none; border-left: 1px solid rgba(85,155,200,120); }"
+		"QToolBar::separator:horizontal { width: 2px; background: rgba(150, 150, 150, 160); margin: 5px 10px; }"
+		"QToolBar::separator:vertical { height: 2px; background: rgba(150, 150, 150, 160); margin: 10px 5px; }");
+	m_ui.graphToolbar->setStyleSheet(toolbarStyle);
+	m_ui.patchbayToolbar->setStyleSheet(toolbarStyle);
+	m_ui.viewArrangeNodesAction->setText(tr("Arrange Nodes"));
+	m_ui.viewArrangeNodesAction->setIconText(tr("Arrange"));
+	m_ui.viewArrangeNodesAction->setToolTip(tr("Arrange the selected nodes, or the whole graph when nothing is selected (Ctrl+R)"));
+	m_ui.viewArrangeNodesAction->setStatusTip(tr("Arrange the selected nodes, or the whole graph when nothing is selected, with the current layout"));
+	m_ui.viewArrangeNodesAction->setIcon(QIcon::fromTheme("view-grid", style()->standardIcon(QStyle::SP_FileDialogDetailedView)));
+	m_ui.viewZoomFitAction->setIconText(tr("Fit All"));
+	m_ui.viewZoomResetAction->setIconText(tr("100%"));
+	m_ui.viewZoomInAction->setIconText(tr("In"));
+	m_ui.viewZoomOutAction->setIconText(tr("Out"));
 
 	// Status-bar labels...
 	m_remote_label = new QLabel();
@@ -1277,7 +1356,9 @@ void qpwgraph_main::added ( qpwgraph_node *node )
 
 	node->setPos(canvas->snapPos(QPointF(x, y)));
 
-	updated(node);
+	// Otherwise the canvas is about to find it a free spot...
+	if (!canvas->isNewNode(node))
+		updated(node);
 }
 
 

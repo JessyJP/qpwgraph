@@ -101,3 +101,11 @@ show_option ("  System-tray icon support . . . . . . . . . . . . ." CONFIG_SYSTE
 message     ("")
 show_option ("  Unique/Single instance support . . . . . . . . . ." CONFIG_XUNIQUE)
 message   ("\n  Install prefix . . . . . . . . . . . . . . . . . .: ${CMAKE_INSTALL_PREFIX}\n")
+
+if(BUILD_TESTING)
+  add_executable(qpwgraph_layout_test tests/layout_test.cpp src/qpwgraph_area_layout.cpp)
+  target_include_directories(qpwgraph_layout_test PRIVATE src)
+  target_link_libraries(qpwgraph_layout_test PRIVATE Qt${QT_VERSION_MAJOR}::Gui)
+  target_compile_features(qpwgraph_layout_test PRIVATE cxx_std_20)
+  add_test(NAME area_layout COMMAND qpwgraph_layout_test)
+endif()

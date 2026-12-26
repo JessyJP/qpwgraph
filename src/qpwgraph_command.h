@@ -158,6 +158,9 @@ public:
 	// Add/replace (an already moved) node position for undo/redo...
 	void addItem(qpwgraph_node *node, const QPointF& pos1, const QPointF& pos2);
 
+	// Set the exact position a node goes back to on undo...
+	void setOrigin(qpwgraph_node *node, const QPointF& pos);
+
 protected:
 
 	// Command item descriptor

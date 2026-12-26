@@ -194,6 +194,15 @@ void qpwgraph_move_command::addItem (
 }
 
 
+// Set the exact position a node goes back to on undo.
+void qpwgraph_move_command::setOrigin (
+	qpwgraph_node *node, const QPointF& pos )
+{
+	Item *item = m_items.value(node, nullptr);
+	if (item)
+		item->node_pos1 = pos;
+}
+
 
 // Command executive method.
 bool qpwgraph_move_command::execute ( bool /* is_undo */ )

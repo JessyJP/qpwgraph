@@ -80,6 +80,18 @@ You can link ports by left click and dragging from one port to another. You can 
 | F5               | Refresh (usually not needed, as the canvas is updated automatically) |
 | Ctrl + R         | Arrange selected nodes (or all if none is selected) |
 
+Arrange uses the layout chosen in the dropdown of its toolbar button, or in View >
+Arrange Layout:
+
+| Layout      | Result                                                              |
+|-------------|---------------------------------------------------------------------|
+| Chains      | Sources left, destinations right, each processing chain in its own island |
+| Stages      | A band for each media type, split into sources, processing and destinations |
+| Signal flow | Layered layout that follows the connections (Sugiyama)              |
+| Compact     | Columns that fit the window (topological sort)                      |
+
+Nodes can be moved freely afterwards. The islands follow them.
+
 ## Configuration file
 
 qpwgraph will remember the position of each node, as well as their custom names.
