@@ -331,6 +331,17 @@ protected:
 	// Item finder (internal).
 	qpwgraph_item *itemAt(const QPointF& pos) const;
 
+	// Select all ports from the last clicked one.
+	void selectPortRange(qpwgraph_port *port);
+
+	// Dragging new connection line(s).
+	void startConnects(qpwgraph_port *port, bool selected);
+	void moveConnects(const QPointF& pos);
+	bool dropConnects(const QPointF& pos);
+	void clearConnects();
+	QList<qpwgraph_port *> connectTargets(const QPointF& pos) const;
+	void clearHoverPorts();
+
 	// Port (dis)connection commands.
 	void connectPorts(
 		qpwgraph_port *port1, qpwgraph_port *port2, bool is_connect);
@@ -391,8 +402,10 @@ private:
 	DragState         m_state;
 	QPointF           m_pos;
 	qpwgraph_item    *m_item;
-	qpwgraph_connect *m_connect;
-	qpwgraph_port    *m_port2;
+	qpwgraph_connect *m_connect;	// the wire being dragged...
+	QList<qpwgraph_connect *> m_connects;	// ...along with these (itself included).
+	QList<qpwgraph_port *> m_hover_ports;
+	const qpwgraph_port *m_anchor;	// last port clicked; may be gone, just compare!
 	QRubberBand      *m_rubberband;
 	qreal             m_zoom;
 	bool              m_zoomrange;

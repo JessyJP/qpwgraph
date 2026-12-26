@@ -16,6 +16,7 @@
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QSet>
 #include <QUndoStack>
 #include <functional>
 #include <stdexcept>
@@ -123,6 +124,31 @@ public:
         mouse(QEvent::MouseMove, m_at + delta);
         m_at += delta;
     }
+    // Drag from one port to another; nowhere without the second one.
+    void wire(qpwgraph_port *from, qpwgraph_port *to, Qt::KeyboardModifiers modifiers) {
+        m_modifiers = modifiers;
+        m_at = from->sceneBoundingRect().center();
+        mouse(QEvent::MouseButtonPress, m_at);
+        moveBy((to ? to->sceneBoundingRect().center() : QPointF(150, 400)) - m_at);
+    }
+    void click(qpwgraph_port *port, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+        m_modifiers = modifiers;
+        m_at = port->sceneBoundingRect().center();
+        mouse(QEvent::MouseButtonPress, m_at);
+        drop();
+    }
+    QList<int> selected(const QString& name, bool out) {
+        QList<int> list;
+        for (auto *port : nodes[name]->ports())
+            if (port->isOutput() == out && port->isSelected()) list.append(int(port->portId()) - (out ? 200 : 100));
+        std::sort(list.begin(), list.end());
+        return list;
+    }
+    int wires() const {
+        int count = 0;
+        for (auto *item : scene()->items()) count += item->type() == qpwgraph_connect::Type;
+        return count;
+    }
     void drop() { mouse(QEvent::MouseButtonRelease, m_at); }
     void drag(const QString& name, const QPointF& delta) { grab(name); moveBy(delta); drop(); }
 
@@ -134,12 +160,13 @@ private:
     void mouse(QEvent::Type type, const QPointF& at) {
         const QPointF pos = mapFromScene(at);
         QMouseEvent event(type, pos, pos, type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton,
-            type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton, Qt::NoModifier);
+            type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton, m_modifiers);
         if (type == QEvent::MouseButtonPress) mousePressEvent(&event);
         else if (type == QEvent::MouseMove) mouseMoveEvent(&event);
         else mouseReleaseEvent(&event);
     }
     QPointF m_at;
+    Qt::KeyboardModifiers m_modifiers = Qt::NoModifier;
     uint m_last = 0;
 };
 
@@ -464,6 +491,114 @@ static void testComparison()
     qInfo() << "Total chains:" << crossings << level << "signal flow:" << otherCrossings << otherLevel;
 }
 
+static void testConnecting()
+{
+    typedef QList<QPair<int, int>> Links;
+    const auto check = [](const char *what, const QList<int>& selected, int from, int to,
+        Qt::KeyboardModifiers modifiers, const Links& expected, const Links& existing = {}) {
+        Canvas canvas;
+        canvas.add("source", 0, 6);
+        canvas.add("target", 4, 0)->setPos(300, 20);
+        canvas.add("midi", 0, 1, samples::Midi)->setPos(0, 250);
+        canvas.centerOn(150, 150);
+        for (const auto& l : existing) canvas.link("source", l.first, "target", l.second);
+        for (int i : selected) canvas.port("source", true, i)->setSelected(true);
+        canvas.port("midi", true, 0)->setSelected(true);    // Another type: never comes along.
+        Links made;
+        QObject::connect(&canvas, QOverload<qpwgraph_port *, qpwgraph_port *>::of(&qpwgraph_canvas::connected),
+            [&](qpwgraph_port *port1, qpwgraph_port *port2) {
+                made.append({int(port1->portId()) - 200, int(port2->portId()) - 100});
+            });
+        const int index = canvas.commands()->index();
+        canvas.wire(canvas.port("source", true, from), to < 0 ? nullptr : canvas.port("target", false, to), modifiers);
+        const int dragged = modifiers ? QSet<int>(selected.begin(), selected.end()).unite({from}).size() : 1;
+        require(canvas.wires() == existing.size() + dragged, QString(what) + ": wrong number of wires dragged");
+        require(made.isEmpty(), QString(what) + ": connected before the drop");
+        canvas.drop();
+        require(made == expected, QString(what) + ": wrong connections");
+        require(canvas.wires() == existing.size() + expected.size(), QString(what) + ": wires left behind");
+        require(canvas.commands()->index() == index + !expected.isEmpty(), QString(what) + ": not a single undo step");
+        require(!canvas.isBusy(), QString(what) + ": still dragging");
+        for (int i = 0; expected.isEmpty() && i < 4; ++i)
+            require(existing.size() || !canvas.port("target", false, i)->isHighlight(), QString(what) + ": port still highlighted");
+        if (to < 0 && modifiers) for (int i : selected)
+            require(canvas.port("source", true, i)->isSelected(), QString(what) + ": selection lost");
+    };
+    const auto ctrl = Qt::ControlModifier;
+    check("First of the selection", {1, 2, 3}, 1, 0, ctrl, {{1, 0}, {2, 1}, {3, 2}});
+    check("Middle of the selection", {1, 2, 3}, 2, 1, ctrl, {{1, 0}, {2, 1}, {3, 2}});
+    check("Selected in another order", {3, 1, 2}, 3, 3, ctrl, {{1, 1}, {2, 2}, {3, 3}});
+    check("With gaps", {0, 2, 5}, 0, 0, ctrl, {{0, 0}, {2, 1}, {5, 2}});
+    check("Too few below", {1, 2, 3}, 1, 3, ctrl, {{1, 3}});
+    check("Too few above", {1, 2, 3}, 3, 0, ctrl, {{3, 0}});
+    check("Grabbed port not selected", {2, 3}, 1, 0, ctrl, {{1, 0}, {2, 1}, {3, 2}});
+    check("Partly connected", {1, 2, 3}, 1, 0, ctrl, {{1, 0}, {3, 2}}, {{2, 1}});
+    check("Fully connected", {1, 2}, 1, 0, ctrl, {}, {{1, 0}, {2, 1}});
+    check("With Shift", {1, 2, 3}, 2, 1, Qt::ShiftModifier, {{1, 0}, {2, 1}, {3, 2}});
+    check("Missed", {1, 2, 3}, 1, -1, ctrl, {});
+    check("Without Ctrl", {1, 2, 3}, 1, 0, Qt::NoModifier, {{1, 0}});
+    check("Missed without Ctrl", {1, 2, 3}, 1, -1, Qt::NoModifier, {});
+
+    // Inputs work the other way around, and Esc cancels.
+    Canvas canvas;
+    canvas.add("source", 0, 3);
+    canvas.add("target", 3, 0)->setPos(300, 20);
+    canvas.centerOn(150, 150);
+    for (int i = 0; i < 3; ++i) canvas.port("target", false, i)->setSelected(true);
+    canvas.wire(canvas.port("target", false, 0), canvas.port("source", true, 0), ctrl);
+    canvas.clear();
+    require(!canvas.wires() && !canvas.isBusy() && !canvas.routingRequests, "Dragging was not cancelled");
+    for (int i = 0; i < 3; ++i) canvas.port("target", false, i)->setSelected(true);
+    canvas.wire(canvas.port("target", false, 0), canvas.port("source", true, 0), ctrl);
+    canvas.drop();
+    require(canvas.routingRequests == 3, "Inputs were not connected to outputs");
+    canvas.commands()->undo();
+    require(canvas.routingRequests == 6, "Connecting could not be undone");
+}
+
+static void testPortRange()
+{
+    const auto shift = Qt::ShiftModifier, ctrl = Qt::ControlModifier;
+    typedef QList<int> Ports;
+    Canvas canvas;
+    canvas.add("source", 6, 6);
+    canvas.add("target", 6, 0)->setPos(300, 20);
+    canvas.centerOn(150, 150);
+    const auto out = [&](int i) { return canvas.port("source", true, i); };
+    const auto in = [&](int i) { return canvas.port("target", false, i); };
+    const auto expect = [&](const char *what, const Ports& outs, const Ports& ins = {}) {
+        require(canvas.selected("source", true) == outs && canvas.selected("target", false) == ins
+            && canvas.selected("source", false).isEmpty(), QString(what) + ": wrong selection");
+    };
+    canvas.click(out(2)); canvas.click(out(5), shift); expect("Downwards", {2, 3, 4, 5});
+    canvas.click(out(0), shift); expect("Same start, upwards", {0, 1, 2, 3, 4, 5});
+    canvas.click(out(4)); expect("Plain click", {4});
+    canvas.click(out(2), shift); expect("Upwards", {2, 3, 4});
+    canvas.click(in(1), shift); expect("Another node", {2, 3, 4}, {1});
+    canvas.click(in(3), shift); expect("Range on another node", {2, 3, 4}, {1, 2, 3});
+    canvas.click(out(0)); canvas.click(out(3), ctrl); canvas.click(out(5), shift);
+    expect("After Ctrl", {0, 3, 4, 5});
+    canvas.click(out(4), ctrl); canvas.click(out(1), shift); expect("After deselecting", {0, 1, 3, 5});
+    canvas.click(out(1)); canvas.scene()->clearSelection(); canvas.click(out(4), shift);
+    expect("After clearing", {4});
+
+    // Select a range and drag it, all with Shift.
+    canvas.click(out(2)); canvas.click(out(4), shift);
+    canvas.wire(out(2), in(0), shift);
+    canvas.drop();
+    require(canvas.routingRequests == 3 && canvas.wires() == 3, "Range was not connected");
+    for (int i = 0; i < 3; ++i) require(out(2 + i)->findConnect(in(i)), "Range connected in the wrong order");
+
+    // The last clicked port is gone.
+    canvas.click(in(5));
+    auto *node = canvas.nodes["target"];
+    auto *port = in(5);
+    node->removePort(port);
+    delete port;
+    canvas.click(in(3), shift);
+    require(canvas.selected("target", false) == Ports {3}, "Range from a removed port");
+}
+
 int main(int argc, char **argv)
 {
     QApplication app(argc, argv);
@@ -475,6 +610,8 @@ int main(int argc, char **argv)
             {"undo", testUndo},
             {"selection", testSelection},
             {"dragging", testDragging},
+            {"connecting", testConnecting},
+            {"port-range", testPortRange},
             {"new-nodes-chains", [&] { testNewNodes(temporary.filePath("new.ini"), qpwgraph_canvas::ArrangeChains); }},
             {"new-nodes-stages", [&] { testNewNodes(temporary.filePath("new2.ini"), qpwgraph_canvas::ArrangeStages); }},
             {"migration", [&] { testMigration(temporary.filePath("migration.ini")); }},

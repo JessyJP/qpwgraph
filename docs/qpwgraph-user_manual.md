@@ -51,14 +51,25 @@ Ports of the same type and opposite directions can be connected.
 | Left click            | Select a node or a port       |
 | Left click and drag   | Rectangular selection         |
 | Shift + click or drag | Add to the selection          |
-| Ctrl + click or drag  | Invert (toggle) the selection |
+| Shift + click a port  | Select from the last clicked port to this one |
+| Ctrl + click          | Invert (toggle) the selection |
 | Ctrl + A              | Select all                    |
 | Ctrl + Shift + A      | Select none                   |
 | Ctrl + I              | Invert selection              |
 
 ### Linking
 
-You can link ports by left click and dragging from one port to another. You can also:
+You can link ports by left click and dragging from one port to another.
+
+To link several ports at once, select them (Ctrl + click, or click the first and Shift
++ click the last), then hold Ctrl or Shift and drag any one of them. A line for each
+selected port of the same type and direction moves along: the dragged one links to the
+port you drop it on, and the others to the ports above and below it on the same node,
+in the same order. For example, with outputs 2, 3 and 4 selected, dragging output 2 to
+input 1 links 2 to 1, 3 to 2 and 4 to 3. Lines without a port to go to are left out.
+It is all undone in a single step.
+
+You can also:
 
 | Interaction | Action                             |
 |-------------|------------------------------------|

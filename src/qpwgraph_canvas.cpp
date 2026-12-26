@@ -53,6 +53,7 @@
 
 #include <cmath>
 #include <algorithm>
+#include <functional>
 
 
 // Local constants.
@@ -75,7 +76,7 @@ static const char *PortAliasesGroup = "/GraphPortAliases";
 // Constructor.
 qpwgraph_canvas::qpwgraph_canvas ( QWidget *parent )
 	: QGraphicsView(parent), m_state(DragNone), m_item(nullptr),
-		m_connect(nullptr), m_port2(nullptr), m_rubberband(nullptr),
+		m_connect(nullptr), m_anchor(nullptr), m_rubberband(nullptr),
 		m_zoom(1.0), m_zoomrange(false), m_gesture(false),
 		m_commands(nullptr), m_settings(nullptr),
 		m_patchbay(nullptr), m_patchbay_edit(false),
@@ -702,11 +703,221 @@ qpwgraph_item *qpwgraph_canvas::itemAt ( const QPointF& pos ) const
 		= m_scene->items(QRectF(pos - QPointF(2, 2), QSizeF(5, 5)));
 
 	foreach (QGraphicsItem *item, items) {
+		// Look through the connection line(s) being dragged...
+		if (item->type() == qpwgraph_connect::Type
+			&& m_connects.contains(static_cast<qpwgraph_connect *> (item)))
+			continue;
 		if (item->type() >= QGraphicsItem::UserType)
 			return static_cast<qpwgraph_item *> (item);
 	}
 
 	return nullptr;
+}
+
+
+// Select all ports from the last clicked one to the given one, provided
+// they're on the same node and have the same type and direction.
+void qpwgraph_canvas::selectPortRange ( qpwgraph_port *port )
+{
+	QList<qpwgraph_port *> ports;
+	foreach (qpwgraph_port *port1, port->portNode()->ports()) {
+		if (port1->portMode() == port->portMode()
+			&& port1->portType() == port->portType())
+			ports.append(port1);
+	}
+	std::sort(ports.begin(), ports.end(), qpwgraph_port::ComparePos());
+
+	const int last = ports.indexOf(port);
+	int first = last;
+	for (int i = 0; i < ports.count(); ++i) {
+		if (ports.at(i) == m_anchor && ports.at(i)->isSelected())
+			first = i;
+	}
+
+	// Nowhere to start from: this is the one...
+	if (first == last)
+		m_anchor = port;
+
+	for (int i = qMin(first, last); i <= qMax(first, last); ++i) {
+		ports.at(i)->setSelected(true);
+		++m_selected_nodes;
+	}
+}
+
+
+// Start dragging a new connection line, or one for each selected port.
+void qpwgraph_canvas::startConnects ( qpwgraph_port *port, bool selected )
+{
+	QList<qpwgraph_port *> ports;
+	ports.append(port);
+
+	if (selected) {
+		foreach (QGraphicsItem *item, m_scene->selectedItems()) {
+			if (item->type() != qpwgraph_port::Type)
+				continue;
+			qpwgraph_port *port1 = static_cast<qpwgraph_port *> (item);
+			if (port1 != port
+				&& port1->portMode() == port->portMode()
+				&& port1->portType() == port->portType())
+				ports.append(port1);
+		}
+		// Top to bottom, keeping the ports of each node together...
+		std::sort(ports.begin(), ports.end(),
+			[](qpwgraph_port *port1, qpwgraph_port *port2) {
+				const qpwgraph_node *node1 = port1->portNode();
+				const qpwgraph_node *node2 = port2->portNode();
+				if (node1 != node2) {
+					const QPointF& pos1 = node1->scenePos();
+					const QPointF& pos2 = node2->scenePos();
+					if (pos1.y() != pos2.y())
+						return (pos1.y() < pos2.y());
+					if (pos1.x() != pos2.x())
+						return (pos1.x() < pos2.x());
+					return std::less<const qpwgraph_node *>() (node1, node2);
+				}
+				return qpwgraph_port::ComparePos() (port1, port2);
+			});
+	}
+
+	m_selected_nodes = 0;
+	m_scene->clearSelection();
+
+	foreach (qpwgraph_port *port1, ports) {
+		qpwgraph_connect *connect = new qpwgraph_connect();
+		connect->setPort1(port1);
+		connect->setSelected(true);
+		connect->raise();
+		m_scene->addItem(connect);
+		m_connects.append(connect);
+		if (port1 == port)
+			m_connect = connect;
+		++m_selected_nodes;
+	}
+}
+
+
+// Ports that each of the dragged connection lines would link to (or null):
+// the grabbed one to the port at the given position, the others to its
+// neighbors on the same node, in the same order.
+QList<qpwgraph_port *> qpwgraph_canvas::connectTargets ( const QPointF& pos ) const
+{
+	QList<qpwgraph_port *> targets;
+
+	qpwgraph_item *item = itemAt(pos);
+	if (m_connect == nullptr || item == nullptr
+		|| item->type() != qpwgraph_port::Type)
+		return targets;
+
+	qpwgraph_port *port1 = m_connect->port1();
+	qpwgraph_port *port2 = static_cast<qpwgraph_port *> (item);
+	if (port1 == nullptr
+		|| port1->portMode() == port2->portMode()
+		|| port1->portType() != port2->portType())
+		return targets;
+
+	QList<qpwgraph_port *> ports;
+	foreach (qpwgraph_port *port, port2->portNode()->ports()) {
+		if (port->portMode() == port2->portMode()
+			&& port->portType() == port2->portType())
+			ports.append(port);
+	}
+	std::sort(ports.begin(), ports.end(), qpwgraph_port::ComparePos());
+
+	const int offset = ports.indexOf(port2) - m_connects.indexOf(m_connect);
+	for (int i = 0; i < m_connects.count(); ++i)
+		targets.append(ports.value(i + offset, nullptr));
+
+	return targets;
+}
+
+
+// Move the dragged connection line(s) along...
+void qpwgraph_canvas::moveConnects ( const QPointF& pos )
+{
+	clearHoverPorts();
+
+	const QList<qpwgraph_port *>& targets = connectTargets(pos);
+	const int grabbed = m_connects.indexOf(m_connect);
+	const qreal dy = m_connect->port1()->itemRect().height() + 1;
+
+	for (int i = 0; i < m_connects.count(); ++i) {
+		qpwgraph_port *port2 = targets.value(i, nullptr);
+		// The others follow in parallel, or show where they would link to...
+		if (i == grabbed || port2 == nullptr)
+			m_connects.at(i)->updatePathTo(pos + QPointF(0, (i - grabbed) * dy));
+		else
+			m_connects.at(i)->updatePathTo(port2->portPos());
+		// Hovering ports high-lighting...
+		if (port2 && !port2->isHighlight()) {
+			port2->setHighlight(true);
+			m_hover_ports.append(port2);
+		}
+	}
+}
+
+
+// Link the dragged connection line(s), as one single command...
+bool qpwgraph_canvas::dropConnects ( const QPointF& pos )
+{
+	typedef QPair<qpwgraph_port *, qpwgraph_port *> Ports;
+	QList<Ports> links;
+
+	const QList<qpwgraph_port *>& targets = connectTargets(pos);
+	const QList<qpwgraph_connect *> connects = m_connects;
+	for (int i = 0; i < targets.count(); ++i) {
+		qpwgraph_connect *connect = connects.at(i);
+		qpwgraph_port *port1 = connect->port1();
+		qpwgraph_port *port2 = targets.at(i);
+		if (port1 == nullptr || port2 == nullptr
+			|| port1->findConnect(port2) != nullptr)
+			continue;
+		port2->setSelected(true);
+		connect->setZValue(-1.0);
+		connect->setPort2(port2);
+		connect->updatePortTypeColors();
+		connect->updatePathTo(port2->portPos());
+		m_connects.removeAll(connect);
+		emit connected(connect);
+		++m_selected_nodes;
+		links.append(Ports(port1, port2));
+	}
+
+	// Done with the remaining ones...
+	clearConnects();
+
+	if (links.isEmpty())
+		return false;
+
+	// Submit command; notify eventual observers...
+	m_commands->beginMacro(tr("Connect"));
+	foreach (const Ports& ports, links)
+		connectPorts(ports.first, ports.second, true);
+	m_commands->endMacro();
+
+	return true;
+}
+
+
+void qpwgraph_canvas::clearConnects (void)
+{
+	clearHoverPorts();
+
+	foreach (qpwgraph_connect *connect, m_connects) {
+		connect->disconnect();
+		delete connect;
+	}
+
+	m_connects.clear();
+	m_connect = nullptr;
+}
+
+
+void qpwgraph_canvas::clearHoverPorts (void)
+{
+	foreach (qpwgraph_port *port, m_hover_ports)
+		port->setHighlight(false);
+
+	m_hover_ports.clear();
 }
 
 
@@ -790,15 +1001,11 @@ void qpwgraph_canvas::mouseMoveEvent ( QMouseEvent *event )
 					qpwgraph_port *port = static_cast<qpwgraph_port *> (m_item);
 					if (port) {
 						QGraphicsView::setCursor(Qt::DragLinkCursor);
-						m_selected_nodes = 0;
-						m_scene->clearSelection();
-						m_connect = new qpwgraph_connect();
-						m_connect->setPort1(port);
-						m_connect->setSelected(true);
-						m_connect->raise();
-						m_scene->addItem(m_connect);
+						// With Ctrl or Shift, all the selected ports go along...
+						startConnects(port,
+							(event->modifiers()
+								& (Qt::ShiftModifier | Qt::ControlModifier)));
 						m_item = nullptr;
-						++m_selected_nodes;
 						++nchanged;
 					}
 				}
@@ -838,7 +1045,7 @@ void qpwgraph_canvas::mouseMoveEvent ( QMouseEvent *event )
 		QGraphicsView::ensureVisible(QRectF(pos, QSizeF(2, 2)), 8, 8);
 		// Move new connection line...
 		if (m_connect)
-			m_connect->updatePathTo(pos);
+			moveConnects(pos);
 		// Move rubber-band lasso...
 		if (m_rubberband) {
 			const QRect rect(
@@ -897,28 +1104,6 @@ void qpwgraph_canvas::mouseMoveEvent ( QMouseEvent *event )
 			}
 			m_pos = pos;
 		}
-		else
-		if (m_connect) {
-			// Hovering ports high-lighting...
-			const qreal zval = m_connect->zValue();
-			m_connect->setZValue(-1.0);
-			if (m_port2) {
-				m_port2->setHighlight(false);
-				m_port2 = nullptr;
-			}
-			QGraphicsItem *item = itemAt(pos);
-			if (item && item->type() == qpwgraph_port::Type) {
-				qpwgraph_port *port1 = m_connect->port1();
-				qpwgraph_port *port2 = static_cast<qpwgraph_port *> (item);
-				if (port1 && port2 && !port2->isHighlight() &&
-					port1->portType() == port2->portType() &&
-					port1->portMode() != port2->portMode()) {
-					m_port2 = port2;
-					m_port2->setHighlight(true);
-				}
-			}
-			m_connect->setZValue(zval);
-		}
 		break;
 	case DragScroll: {
 	#if 1//NEW_DRAG_SCROLL_MODE
@@ -962,9 +1147,18 @@ void qpwgraph_canvas::mouseReleaseEvent ( QMouseEvent *event )
 			bool is_selected = true;
 			if (event->modifiers() & Qt::ControlModifier)
 				is_selected = !m_item->isSelected();
-			m_item->setSelected(is_selected);
-			if (m_item->type() != qpwgraph_node::Type && is_selected)
-				++m_selected_nodes;
+			qpwgraph_port *port = nullptr;
+			if (m_item->type() == qpwgraph_port::Type)
+				port = static_cast<qpwgraph_port *> (m_item);
+			if (port && (event->modifiers()
+				& (Qt::ShiftModifier | Qt::ControlModifier)) == Qt::ShiftModifier) {
+				selectPortRange(port);
+			} else {
+				m_item->setSelected(is_selected);
+				if (m_item->type() != qpwgraph_node::Type && is_selected)
+					++m_selected_nodes;
+				m_anchor = (is_selected ? port : nullptr);
+			}
 			m_item = nullptr; // Not needed anymore!
 			++nchanged;
 		}
@@ -972,47 +1166,8 @@ void qpwgraph_canvas::mouseReleaseEvent ( QMouseEvent *event )
 	case DragMove:
 		// Close new connection line...
 		if (m_connect) {
-			m_connect->setZValue(-1.0);
-			const QPointF& pos
-				= QGraphicsView::mapToScene(event->pos());
-			qpwgraph_item *item = itemAt(pos);
-			if (item && item->type() == qpwgraph_port::Type) {
-				qpwgraph_port *port1 = m_connect->port1();
-				qpwgraph_port *port2 = static_cast<qpwgraph_port *> (item);
-				if (port1 && port2
-				//	&& port1->portNode() != port2->portNode()
-					&& port1->portMode() != port2->portMode()
-					&& port1->portType() == port2->portType()
-					&& port1->findConnect(port2) == nullptr) {
-					port2->setSelected(true);
-				#if 1 // Sure the sect will commit to this instead...?
-					m_connect->setPort2(port2);
-					m_connect->updatePortTypeColors();
-					m_connect->updatePathTo(port2->portPos());
-					emit connected(m_connect);
-					m_connect = nullptr;
-					++m_selected_nodes;
-				#else
-				//	m_selected_nodes = 0;
-				//	m_scene->clearSelection();
-				#endif
-					// Submit command; notify eventual observers...
-					m_commands->beginMacro(tr("Connect"));
-					connectPorts(port1, port2, true);
-					m_commands->endMacro();
-					++nchanged;
-				}
-			}
-			// Done with the hovering connection...
-			if (m_port2) {
-				m_port2->setHighlight(false);
-				m_port2 = nullptr;
-			}
-			if (m_connect) {
-				m_connect->disconnect();
-				delete m_connect;
-				m_connect = nullptr;
-			}
+			if (dropConnects(QGraphicsView::mapToScene(event->pos())))
+				++nchanged;
 		}
 		// Maybe some node(s) were moved...
 		if (m_item && m_item->type() == qpwgraph_node::Type) {
@@ -1866,15 +2021,7 @@ void qpwgraph_canvas::clear (void)
 		m_rubberband = nullptr;
 		m_selected.clear();
 	}
-	if (m_port2) {
-		m_port2->setHighlight(false);
-		m_port2 = nullptr;
-	}
-	if (m_connect) {
-		m_connect->disconnect();
-		delete m_connect;
-		m_connect = nullptr;
-	}
+	clearConnects();
 	if (m_state == DragScroll)
 		QGraphicsView::setDragMode(QGraphicsView::NoDrag);
 	m_state = DragNone;

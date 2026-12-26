@@ -132,8 +132,8 @@ if (BUILD_TESTING)
   add_executable (qpwgraph_arrange_test ../tests/arrange_test.cpp)
   target_link_libraries (qpwgraph_arrange_test PRIVATE qpwgraph_core)
   # Independent parts, so that they can run in parallel.
-  foreach (part repeatable-chains repeatable-stages undo selection dragging
-      new-nodes-chains new-nodes-stages migration comparison)
+  foreach (part repeatable-chains repeatable-stages undo selection dragging connecting
+      port-range new-nodes-chains new-nodes-stages migration comparison)
     add_test (NAME arrange_${part} COMMAND qpwgraph_arrange_test ${part})
     set_tests_properties (arrange_${part} PROPERTIES
       ENVIRONMENT "QT_QPA_PLATFORM=offscreen")

@@ -82,6 +82,9 @@ with visible dividers. Buttons use larger icons and padding.
   one dropped onto another island joins it.
 - While there are islands, new nodes go to a free spot in the matching one without
   moving anything else. Connecting or disconnecting never moves nodes.
+- **Shift + click** selects all ports from the last clicked one, on the same node.
+- **Ctrl or Shift + drag** from a selected port drags a wire for every selected port, in
+  parallel, and links them in order to consecutive ports.
 - **Fit All** includes visible islands. **100%** restores actual-size text.
 - Node and port labels display their complete names, with a minimum 11-point font.
 
